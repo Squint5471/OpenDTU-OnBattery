@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <atomic>
+#include <cfloat>
 #include <memory>
 #include <mutex>
 #include <TaskSchedulerDeclarations.h>
@@ -17,14 +19,21 @@ public:
     float getDischargeCurrentLimit();
     float getChargeCurrentLimit() const;
 
+    void subscribeTopics();
+    void unsubscribeTopics();
+
     std::shared_ptr<Stats const> getStats() const;
 
 private:
     void loop();
+    void onMqttChargeCurrentLimitOverride(uint8_t const* payload, size_t len);
 
     Task _loopTask;
     mutable std::mutex _mutex;
     std::unique_ptr<Provider> _upProvider = nullptr;
+
+    // set from the MQTT task, read from the main loop. FLT_MAX: no override.
+    std::atomic<float> _chargeCurrentLimitOverride { FLT_MAX };
 };
 
 } // namespace Batteries

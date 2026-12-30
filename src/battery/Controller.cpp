@@ -10,7 +10,11 @@
 #include <battery/zendure/LocalMqttProvider.h>
 #include <battery/zendure/ZendureMqttProvider.h>
 #include <Configuration.h>
+#include <MqttSettings.h>
+#include <Utils.h>
 #include <LogHelper.h>
+#include <cmath>
+#include <string>
 
 #undef TAG
 static const char* TAG = "battery";
@@ -19,6 +23,46 @@ static const char* SUBTAG = "Controller";
 Batteries::Controller Battery;
 
 namespace Batteries {
+
+static constexpr char const* kChargeCurrentLimitTopic = "battery/cmd/charge_current_limit";
+
+void Controller::subscribeTopics()
+{
+    String const topic = MqttSettings.getPrefix() + kChargeCurrentLimitTopic;
+    MqttSettings.subscribe(topic, 0/*QoS*/,
+            [this](espMqttClientTypes::MessageProperties const&, char const*,
+                    uint8_t const* payload, size_t len) {
+                onMqttChargeCurrentLimitOverride(payload, len);
+            });
+}
+
+void Controller::unsubscribeTopics()
+{
+    MqttSettings.unsubscribe(MqttSettings.getPrefix() + kChargeCurrentLimitTopic);
+    _chargeCurrentLimitOverride = FLT_MAX;
+}
+
+void Controller::onMqttChargeCurrentLimitOverride(uint8_t const* payload, size_t len)
+{
+    // an empty payload resets the override. publishing it retained also
+    // removes a previously retained value from the broker.
+    std::string const value = (len > 0) ? std::string(reinterpret_cast<char const*>(payload), len) : "";
+
+    if (value.empty() || value == "reset") {
+        _chargeCurrentLimitOverride = FLT_MAX;
+        DTU_LOGI("Charge current limit override reset");
+        return;
+    }
+
+    auto const amps = Utils::getFromString<float>(value.c_str(), true);
+    if (!amps || !std::isfinite(*amps) || *amps < 0) {
+        DTU_LOGW("Ignoring invalid charge current limit override '%s'", value.c_str());
+        return;
+    }
+
+    _chargeCurrentLimitOverride = *amps;
+    DTU_LOGI("Charge current limit override set to %.1f A", *amps);
+}
 
 std::shared_ptr<Stats const> Controller::getStats() const
 {
@@ -40,6 +84,7 @@ void Controller::init(Scheduler& scheduler)
     _loopTask.enable();
 
     this->updateSettings();
+    this->subscribeTopics();
 }
 
 void Controller::updateSettings()
@@ -167,7 +212,10 @@ float Controller::getChargeCurrentLimit() const
 {
     auto const& config = Configuration.get();
 
-    if (!config.Battery.EnableChargeCurrentLimit) { return FLT_MAX; }
+    // an override applies even if the configured limit is disabled
+    float const mqttLimit = _chargeCurrentLimitOverride.load();
+
+    if (!config.Battery.EnableChargeCurrentLimit) { return mqttLimit; }
 
     /**
      * we are looking at three limits: (1) the static max charge current limit
@@ -180,6 +228,9 @@ float Controller::getChargeCurrentLimit() const
      *
      * the smaller limit will be enforced.
      * If the resulting limit is smaller than (3), (3) will be used instead
+     *
+     * an MQTT override replaces (1), including its SoC or voltage threshold,
+     * while (2), subject to (3), remains the upper bound.
      */
     auto spStats = getStats();
 
@@ -221,6 +272,10 @@ float Controller::getChargeCurrentLimit() const
 
         return spStats->getChargeCurrentLimit();
     };
+
+    if (mqttLimit != FLT_MAX) {
+        return std::min(mqttLimit, std::max(getBatteryLimit(), getConfiguredMinLimit()));
+    }
 
     auto maxChargeLimit = std::min(getConfiguredMaxLimit(), getBatteryLimit());
     return std::max(maxChargeLimit, getConfiguredMinLimit());
