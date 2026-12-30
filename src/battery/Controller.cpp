@@ -142,8 +142,34 @@ void Controller::updateSettings()
     if (!_upProvider->init()) { _upProvider = nullptr; }
 }
 
+void Controller::publishChargeCurrentLimit()
+{
+    if (!MqttSettings.getConnected()) {
+        _oPublishedLimit = std::nullopt; // publish again after reconnecting
+        return;
+    }
+
+    if ((millis() - _lastLimitCheck) < 1000) { return; }
+    _lastLimitCheck = millis();
+
+    // -1 means that no limit is in effect
+    float limit = getChargeCurrentLimit();
+    if (limit == FLT_MAX) { limit = -1; }
+
+    // publish changes right away, otherwise once per publish interval
+    auto const interval = Configuration.get().Mqtt.PublishInterval * 1000;
+    if (_oPublishedLimit == limit && (millis() - _lastLimitPublish) < interval) { return; }
+
+    MqttSettings.publish("battery/status/charge_current_limit", String(limit));
+    _oPublishedLimit = limit;
+    _lastLimitPublish = millis();
+}
+
 void Controller::loop()
 {
+    // must run without holding _mutex, as determining the limit locks it
+    publishChargeCurrentLimit();
+
     std::lock_guard<std::mutex> lock(_mutex);
 
     if (!_upProvider) { return; }

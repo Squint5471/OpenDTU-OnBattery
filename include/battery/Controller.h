@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <TaskSchedulerDeclarations.h>
 #include <battery/Provider.h>
 #include <battery/Stats.h>
@@ -26,6 +27,7 @@ public:
 
 private:
     void loop();
+    void publishChargeCurrentLimit();
     void onMqttChargeCurrentLimitOverride(uint8_t const* payload, size_t len);
 
     Task _loopTask;
@@ -34,6 +36,10 @@ private:
 
     // set from the MQTT task, read from the main loop. FLT_MAX: no override.
     std::atomic<float> _chargeCurrentLimitOverride { FLT_MAX };
+
+    uint32_t _lastLimitCheck = 0;
+    uint32_t _lastLimitPublish = 0;
+    std::optional<float> _oPublishedLimit;
 };
 
 } // namespace Batteries
