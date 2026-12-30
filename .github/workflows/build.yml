@@ -24,16 +24,17 @@ on:
 permissions:
   contents: read
 
-# pull requests build a single environment as a compile check. the full set of
-# environments (and the artifacts comment) is only built for pull requests
-# labeled "build-artifacts", as well as for pushes, tags and manual runs.
+# pull requests from branches of this repository build all environments and
+# publish them as a pre-release "pr-<number>". pull requests from forks only
+# build a single environment as a compile check, unless labeled
+# "build-artifacts". pushes, tags and manual runs build all environments.
 concurrency:
   # adding an unrelated label must not cancel a running build
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'build-artifacts' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  FULL_BUILD: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-artifacts') }}
+  FULL_BUILD: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository || contains(github.event.pull_request.labels.*.name, 'build-artifacts') }}
 
 jobs:
   get_default_envs:
@@ -87,7 +88,10 @@ jobs:
           persist-credentials: false
 
       - name: Get tags
-        run: git fetch --force --tags origin
+        run: |
+          git fetch --force --tags origin
+          # pull request pre-release tags must not end up in the firmware version
+          git tag -l 'pr-*' | xargs -r git tag -d
 
       - name: Create and switch to a meaningful branch for pull-requests
         if: github.event_name == 'pull_request'
@@ -283,3 +287,46 @@ jobs:
           draft: False
           files: |
             release-artifacts/*.bin
+
+  pr_release:
+    name: Publish PR Pre-Release
+    runs-on: ubuntu-24.04
+    needs: [get_default_envs, build]
+    # the token of pull requests from forks cannot create releases
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: opendtu-onbattery-*
+          path: artifacts/
+
+      - name: Collect binaries
+        run: |
+          mkdir release-artifacts
+          for file in artifacts/*/*.bin; do
+            name=$(basename "$file")
+            cp -v "$file" "release-artifacts/opendtu-onbattery-pr${PR}-${name#opendtu-onbattery-}"
+          done
+
+      - name: Replace pre-release
+        run: |
+          # the pull request may have been closed while the firmware was built
+          if [ "$(gh pr view "$PR" --json state --jq .state)" != "OPEN" ]; then
+            echo "pull request is not open, not publishing"
+            exit 0
+          fi
+          gh release delete "pr-$PR" --yes --cleanup-tag || true
+          gh release create "pr-$PR" release-artifacts/*.bin \
+            --prerelease \
+            --target "$HEAD_SHA" \
+            --title "PR #$PR test build" \
+            --notes "Untested firmware of pull request #$PR at $HEAD_SHA, merged into the base branch. Removed when the pull request is closed."
