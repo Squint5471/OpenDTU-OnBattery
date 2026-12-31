@@ -4,6 +4,7 @@
  */
 
 #include "Utils.h"
+#include "ParseFloat.h"
 #include "PinMapping.h"
 #include <LittleFS.h>
 #include <cmath>
@@ -138,28 +139,7 @@ std::optional<T> Utils::getFromString(char const* val, bool strict)
 template<>
 std::optional<float> Utils::getFromString(char const* val, bool strict)
 {
-    if (val == nullptr) {
-        return std::nullopt;
-    }
-
-    float res = 0;
-    size_t parsedLen = 0;
-
-    try {
-        res = std::stof(val, &parsedLen);
-    }
-    catch (std::invalid_argument const&) {
-        return std::nullopt;
-    }
-    catch (std::out_of_range const&) {
-        return std::nullopt;
-    }
-
-    if (strict && (val[parsedLen] != '\0' || !std::isfinite(res))) {
-        return std::nullopt;
-    }
-
-    return res;
+    return parseFloat(val, strict);
 }
 
 template<typename T>
