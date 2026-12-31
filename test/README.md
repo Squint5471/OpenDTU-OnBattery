@@ -24,6 +24,12 @@ The tests cover various overscaling scenarios:
 - Realistic partial shading with non-zero values
 - Edge cases and boundary conditions
 
+## Charge Current Limit
+
+`test_chargecurrentlimit.cpp` covers the MQTT override of the battery charge
+current limit: command payload parsing, limit selection, and the value and
+timing of the status topic. No MQTT broker is involved.
+
 ## GitHub Workflow
 
 Tests run automatically on GitHub when test files or the OverscalingCalculator are modified.

@@ -14,7 +14,7 @@ on:
 
 jobs:
   comment:
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-2
     permissions:
       actions: read
       pull-requests: write

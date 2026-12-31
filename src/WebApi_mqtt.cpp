@@ -319,12 +319,14 @@ void WebApiMqttClass::onMqttAdminPost(AsyncWebServerRequest* request)
             MqttHandleDtu.unsubscribeTopics();
             MqttHandleInverter.unsubscribeTopics();
             MqttHandlePowerLimiter.unsubscribeTopics();
+            Battery.unsubscribeTopics();
 
             strlcpy(config.Mqtt.Topic, root["mqtt_topic"].as<String>().c_str(), sizeof(config.Mqtt.Topic));
 
             MqttHandleDtu.subscribeTopics();
             MqttHandleInverter.subscribeTopics();
             MqttHandlePowerLimiter.subscribeTopics();
+            Battery.subscribeTopics();
         }
     }
 

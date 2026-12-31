@@ -10,6 +10,7 @@
 #include <battery/zendure/LocalMqttProvider.h>
 #include <battery/zendure/ZendureMqttProvider.h>
 #include <Configuration.h>
+#include <MqttSettings.h>
 #include <LogHelper.h>
 
 #undef TAG
@@ -19,6 +20,43 @@ static const char* SUBTAG = "Controller";
 Batteries::Controller Battery;
 
 namespace Batteries {
+
+static constexpr char const* kChargeCurrentLimitTopic = "battery/cmd/charge_current_limit";
+
+void Controller::subscribeTopics()
+{
+    String const topic = MqttSettings.getPrefix() + kChargeCurrentLimitTopic;
+    MqttSettings.subscribe(topic, 0/*QoS*/,
+            [this](espMqttClientTypes::MessageProperties const&, char const*,
+                    uint8_t const* payload, size_t len) {
+                onMqttChargeCurrentLimitOverride(payload, len);
+            });
+}
+
+void Controller::unsubscribeTopics()
+{
+    MqttSettings.unsubscribe(MqttSettings.getPrefix() + kChargeCurrentLimitTopic);
+    _chargeCurrentLimitOverride = FLT_MAX;
+}
+
+void Controller::onMqttChargeCurrentLimitOverride(uint8_t const* payload, size_t len)
+{
+    auto const command = ChargeCurrentLimit::parseOverrideCommand(payload, len);
+
+    switch (command.type) {
+        case ChargeCurrentLimit::OverrideCommand::Type::Reset:
+            _chargeCurrentLimitOverride = command.amps;
+            DTU_LOGI("Charge current limit override reset");
+            break;
+        case ChargeCurrentLimit::OverrideCommand::Type::Set:
+            _chargeCurrentLimitOverride = command.amps;
+            DTU_LOGI("Charge current limit override set to %.1f A", command.amps);
+            break;
+        case ChargeCurrentLimit::OverrideCommand::Type::Invalid:
+            DTU_LOGW("Ignoring invalid charge current limit override '%s'", command.value.c_str());
+            break;
+    }
+}
 
 std::shared_ptr<Stats const> Controller::getStats() const
 {
@@ -40,6 +78,7 @@ void Controller::init(Scheduler& scheduler)
     _loopTask.enable();
 
     this->updateSettings();
+    this->subscribeTopics();
 }
 
 void Controller::updateSettings()
@@ -97,8 +136,28 @@ void Controller::updateSettings()
     if (!_upProvider->init()) { _upProvider = nullptr; }
 }
 
+void Controller::publishChargeCurrentLimit()
+{
+    if (!MqttSettings.getConnected()) {
+        _limitPublisher.reset(); // publish again after reconnecting
+        return;
+    }
+
+    if (!_limitPublisher.isCheckDue(millis())) { return; }
+
+    float const limit = getChargeCurrentLimit();
+    auto const interval = Configuration.get().Mqtt.PublishInterval * 1000;
+    auto const oValue = _limitPublisher.update(limit, millis(), interval);
+    if (!oValue) { return; }
+
+    MqttSettings.publish("battery/status/charge_current_limit", String(*oValue));
+}
+
 void Controller::loop()
 {
+    // must run without holding _mutex, as determining the limit locks it
+    publishChargeCurrentLimit();
+
     std::lock_guard<std::mutex> lock(_mutex);
 
     if (!_upProvider) { return; }
@@ -167,7 +226,7 @@ float Controller::getChargeCurrentLimit() const
 {
     auto const& config = Configuration.get();
 
-    if (!config.Battery.EnableChargeCurrentLimit) { return FLT_MAX; }
+    float const mqttLimit = _chargeCurrentLimitOverride.load();
 
     /**
      * we are looking at three limits: (1) the static max charge current limit
@@ -180,16 +239,17 @@ float Controller::getChargeCurrentLimit() const
      *
      * the smaller limit will be enforced.
      * If the resulting limit is smaller than (3), (3) will be used instead
+     *
+     * an MQTT override replaces (1), including its SoC or voltage threshold,
+     * while (2), subject to (3), remains the upper bound.
      */
-    auto spStats = getStats();
+    // only fetch the stats if they are needed, i.e., the limit is enabled
+    auto spStats = config.Battery.EnableChargeCurrentLimit ? getStats() : nullptr;
 
     auto getConfiguredMinLimit = [&config]() -> float {
-        if (!config.Battery.UseBatteryReportedChargeCurrentLimit) { return 0.0f; }
-
-        auto configuredMinLimit = config.Battery.MinChargeCurrentLimit;
-        if (configuredMinLimit < 0.0f) { return 0.0f; } // invalid setting
-
-        return configuredMinLimit;
+        return ChargeCurrentLimit::minLimit(
+                config.Battery.UseBatteryReportedChargeCurrentLimit,
+                config.Battery.MinChargeCurrentLimit);
     };
 
     auto getConfiguredMaxLimit = [&config,&spStats]() -> float {
@@ -215,14 +275,13 @@ float Controller::getChargeCurrentLimit() const
     };
 
     auto getBatteryLimit = [&config,&spStats]() -> float {
-        if (!config.Battery.UseBatteryReportedChargeCurrentLimit) { return FLT_MAX; }
-
-        if (spStats->getChargeCurrentLimitAgeSeconds() > 60) { return FLT_MAX; } // unusable
-
-        return spStats->getChargeCurrentLimit();
+        return ChargeCurrentLimit::batteryLimit(
+                config.Battery.UseBatteryReportedChargeCurrentLimit,
+                spStats->getChargeCurrentLimitAgeSeconds(),
+                spStats->getChargeCurrentLimit());
     };
 
-    auto maxChargeLimit = std::min(getConfiguredMaxLimit(), getBatteryLimit());
-    return std::max(maxChargeLimit, getConfiguredMinLimit());
+    return ChargeCurrentLimit::select(config.Battery.EnableChargeCurrentLimit,
+            mqttLimit, getConfiguredMaxLimit, getBatteryLimit, getConfiguredMinLimit);
 }
 } // namespace Batteries

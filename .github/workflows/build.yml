@@ -38,7 +38,7 @@ env:
 jobs:
   get_default_envs:
     name: Gather Environments
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-2
     if: github.event.action != 'labeled' || github.event.label.name == 'build-artifacts'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,7 +76,7 @@ jobs:
 
   build:
     name: Build Environments
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-2
     needs: get_default_envs
     strategy:
       matrix:
@@ -196,7 +196,7 @@ jobs:
     name: Prune build caches
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/development'
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-2
     permissions:
       actions: write
     env:
@@ -212,7 +212,7 @@ jobs:
 
   release:
     name: Create Release
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-2
     permissions:
       actions: read
       pull-requests: read
